@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### 新增：可选多智能体协作检测层（`--agents`）
+
+借鉴 PentAGI 的角色分工与隔离工作区思路（不复制代码），按 bee 的零依赖/可验证约束重写：
+
+- `bee/agents.py`：协调者（规划目标）→ 生成者（提候选）→ 怀疑者（accept/reject/revise，
+  可打回重修订一轮）→ 确定性证据门（逐字核对行号/符号/顺序/去重）→ Finding；
+  进程内记忆避免重复候选；协调者失败时退回确定性可疑度排序。
+- `bee/sandbox.py`：一次性临时副本 + 路径约束 + 环境变量剥离 + 命令白名单（默认禁用）
+  + 超时/输出截断；模型拿不到任意 shell/写文件工具。
+- 证据门产出的 `bee.agent.<category>` finding：`rescan_ok=False`，`fix` 中停在「未验证」，
+  绝不冒充已验证；SARIF 带 source→sink 的 `codeFlows`。
+- CLI：`--agents`、`--agent-files`；无 Key / `--no-llm` / `--input` 下自动跳过并说明；
+  调用次数与墙钟受 `--max-llm-calls` / `--max-seconds` 约束，异常降级为规则结果。
+- 文档：`docs/agents.md`；测试 `tests/test_agents.py`（26 条，总数 204）。
+
 ## v1.2.0 (2026-10-30)
 
 外部复核（V1.1-REVIEW）提出的 3 个缺陷、1 个体验问题、2 条主线建议全部落地。
