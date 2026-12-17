@@ -70,9 +70,14 @@ class Finding:
 
     def __post_init__(self) -> None:
         if not self.fingerprint:
-            basis = self.path + "|" + self.rule_id + "|" + " ".join(
-                (self.code_line or self.snippet).split()
-            )
+            content = " ".join((self.code_line or self.snippet).split())
+            if content:
+                basis = f"{self.path}|{self.rule_id}|{content}"
+            else:
+                # 外部 SARIF 导入的 finding 没有 code_line/snippet。此时只用
+                # path + rule_id 会让同一文件同一规则的多处命中共用同一个指纹，
+                # baseline 互相覆盖、GitHub 也把它们折叠成一个告警。退回用行号区分。
+                basis = f"{self.path}|{self.rule_id}|L{self.start_line}"
             # usedforsecurity=False：这里只做指纹去重，不是加密用途。
             # 显式声明也让 weak-crypto 规则不误报这一行。
             self.fingerprint = hashlib.sha1(

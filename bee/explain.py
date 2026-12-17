@@ -98,7 +98,12 @@ def _parse_json(raw: str) -> dict:
     last = text.rfind("}")
     if last >= 0:
         text = text[: last + 1]
-    return json.loads(text)
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        # 模型偶尔返回 JSON 数组/标量：后续按 dict 取字段会抛 AttributeError，
+        # 必须在解析层拦住（调用方按「非法 JSON」重试，而不是整条流程崩掉）。
+        raise ValueError(f"模型返回的不是 JSON 对象（实际为 {type(data).__name__}）")
+    return data
 
 
 _EVIDENCE_RE = re.compile(r"^\s*L(\d+)\s*[:：]\s*\S+")
@@ -228,8 +233,10 @@ def explain(
         return _fallback_explanation(finding)
 
     try:
-        lines = read_source(root / finding.path).splitlines()
-    except OSError:
+        from .verify import safe_join
+
+        lines = read_source(safe_join(root, finding.path)).splitlines()
+    except (OSError, ValueError):
         lines = []
 
     failure = ""
@@ -287,6 +294,10 @@ def explain(
         best.degraded = True
         best.degrade_reason = failure or "证据校验未通过"
         return best
+    if failure:
+        # 模型两轮都返回非法 JSON：同样属于解释不合格，按降级处理，
+        # 不能拿规则先验冒充「已确认根因」继续生成补丁。
+        return _fallback_explanation_with_error(finding, failure)
     return _fallback_explanation(finding)
 
 

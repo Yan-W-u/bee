@@ -624,7 +624,9 @@ def _string_spans_python(text: str) -> list[tuple[int, int]]:
                 end = offsets[tok.end[0] - 1] + tok.end[1]
                 spans.append((start, end))
     except (tokenize.TokenError, IndentationError, SyntaxError):
-        return []
+        # 语法坏在文件后半段时，前面已经解析出的区间仍然有效。
+        # 直接返回 [] 会让整个文件的字符串/注释过滤失效，噪音全回来。
+        return spans
     return spans
 
 
@@ -703,6 +705,19 @@ MAX_FILE_BYTES = 800_000
 _GLOB_CACHE: dict[str, re.Pattern] = {}
 
 
+def _strip_leading_dotslash(value: str) -> str:
+    """只去掉开头的 `./`（以及多余的 `/`），**不能**用 lstrip("./")。
+
+    lstrip("./") 会把 `./` 里的 `.` 当成字符集合：`.github/**`、`.env`
+    这类点文件开头的点会被一起剥掉，导致 `**/.env` 永远匹配不到根目录的
+    `.env`，`.github/**` 实际匹配的是 `github/**`。
+    """
+    value = value.replace("\\", "/")
+    while value.startswith("./"):
+        value = value[2:]
+    return value.lstrip("/")
+
+
 def glob_to_regex(pattern: str) -> re.Pattern:
     """把 glob 转成正则，**正确处理 `**`**。
 
@@ -715,7 +730,7 @@ def glob_to_regex(pattern: str) -> re.Pattern:
     """
     if pattern in _GLOB_CACHE:
         return _GLOB_CACHE[pattern]
-    pat = pattern.replace("\\", "/").lstrip("./")
+    pat = _strip_leading_dotslash(pattern)
     out: list[str] = []
     i = 0
     while i < len(pat):
@@ -745,7 +760,7 @@ def matches_globs(rel_path: str, patterns: list[str] | None) -> bool:
     """rel_path 用 / 分隔的相对路径，判断是否命中任一 glob。"""
     if not patterns:
         return False
-    rel = rel_path.replace("\\", "/").lstrip("./")
+    rel = _strip_leading_dotslash(rel_path)
     return any(glob_to_regex(g).match(rel) for g in patterns if g and g.strip())
 
 
@@ -889,11 +904,14 @@ def _split_call_args(text: str, open_idx: int) -> list[str]:
 
 
 def _is_parameterized_sql_call(text: str, from_pos: int) -> bool:
-    """判断 from_pos 附近的那次 execute 调用是否用了参数绑定。
+    """判断 from_pos 处的那次 execute/query 调用是否用了参数绑定。
 
     条件：至少两个参数，且第一个参数（SQL 文本）不含任何拼接/插值信号。
+    必须**锚定在 from_pos 这一次调用上**：以前从 from_pos 往后 search，
+    `db_query(...)` 这种带下划线前缀的名字匹配不上 `\\b`，会一路找到后面
+    另一个参数化的 execute 调用，把前面真正的注入误判成安全。
     """
-    m = re.compile(r"\b(?:execute|executemany|executescript|query|raw)\s*\(", re.I).search(text, from_pos)
+    m = re.compile(r"(?:execute|executemany|executescript|query|raw|exec)\s*\(", re.I).match(text, from_pos)
     if not m:
         return False
     open_idx = text.find("(", m.start())
@@ -1106,8 +1124,13 @@ def scan_file(path: Path, root: Path, rules: list[Rule] | None = None) -> list[F
                 )
             )
 
-    # 数据流补充检测：捕获「先拼接成变量、再交给 execute」这类正则跨不过去的写法
-    if lang in {"python", "javascript", "typescript", "go", "java", "php"}:
+    # 数据流补充检测：捕获「先拼接成变量、再交给 execute」这类正则跨不过去的写法。
+    # 只在选中了 sql-injection 规则时跑：否则 `--rule bee.xss` 或自定义
+    # `--rules-file` 仍会凭空冒出 bee.sql-injection 的 finding，规则过滤形同虚设。
+    if (
+        any(r.id == "bee.sql-injection" for r in rules)
+        and lang in {"python", "javascript", "typescript", "go", "java", "php"}
+    ):
         findings.extend(_detect_sql_flow(text, rel))
 
     # 同一规则在同一行的重复命中合并

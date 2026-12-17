@@ -71,12 +71,10 @@ class LLMClient:
         self.config = config or LLMConfig.from_env()
 
     def _endpoint(self) -> str:
-        base = self.config.base_url
+        base = self.config.base_url.rstrip("/")
         # 兼容用户填 base 或填完整 endpoint 两种写法
         if base.endswith("/chat/completions"):
             return base
-        if base.endswith("/v1"):
-            return f"{base}/chat/completions"
         return f"{base}/chat/completions"
 
     def chat(

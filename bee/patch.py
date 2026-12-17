@@ -119,7 +119,33 @@ def _extract_json(raw: str) -> dict:
     j = text.rfind("}")
     if j >= 0:
         text = text[: j + 1]
-    return json.loads(text)
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        # 返回数组/标量时不能交给后面的 data.get，否则 AttributeError 会穿透
+        # repair_finding 的异常处理，整个 fix 流程直接崩掉。
+        raise ValueError(f"模型返回的不是 JSON 对象（实际为 {type(data).__name__}）")
+    return data
+
+
+def _eol_of(text: str) -> str:
+    """取文件实际使用的换行符。Windows 仓库里 CRLF 是常态。"""
+    if "\r\n" in text:
+        return "\r\n"
+    if "\r" in text:
+        return "\r"
+    return "\n"
+
+
+def _to_eol(text: str, eol: str) -> str:
+    """把文本里的换行统一成文件使用的风格。
+
+    提示词里的代码块是用 splitlines() + "\\n" 拼出来的，模型抄回来的
+    old_string 天然是 LF；而 read_source 保留原样，CRLF 文件里根本找不到
+    LF 版本的多行片段——以前所有跨行补丁在 CRLF 文件上都会「无法应用」。
+    匹配前先归一成文件风格；new_string 也一起归一，避免写回混合换行。
+    """
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    return normalized if eol == "\n" else normalized.replace("\n", eol)
 
 
 def _locate_ignoring_indent(file_text: str, old: str) -> str | None:
@@ -144,7 +170,8 @@ def _locate_ignoring_indent(file_text: str, old: str) -> str | None:
     if not hits:
         return None
     start = hits[0]
-    return "\n".join(file_lines[start: start + span])
+    # 用文件自己的换行符拼回去，否则返回的片段在 CRLF 文本里仍然匹配不到
+    return _eol_of(file_text).join(file_lines[start: start + span])
 
 
 def _shift_indent(new: str, delta: int) -> str:
@@ -188,20 +215,28 @@ def _strip_line_numbers(text: str) -> str:
 def _fix_pair(text: str, old: str, new: str) -> tuple[str, str]:
     """把一条编辑的 old/new 修正到能落地的形态。
 
-    依次尝试：原样 → 剥行号前缀 → 忽略缩进重新定位。
+    依次尝试：换行归一 → 原样 → 剥行号前缀 → 忽略缩进重新定位。
     """
-    if not old or text.count(old) == 1:
-        return old, new
+    eol = _eol_of(text)
+    old_lf = old.replace("\r\n", "\n").replace("\r", "\n")
+    new_lf = new.replace("\r\n", "\n").replace("\r", "\n")
+    old_n = _to_eol(old_lf, eol)
+    new_n = _to_eol(new_lf, eol)
 
-    cleaned = _strip_line_numbers(old)
-    if cleaned != old and text.count(cleaned) == 1:
-        return cleaned, _strip_line_numbers(new)
+    if not old_n or text.count(old_n) == 1:
+        return old_n, new_n
 
-    fixed = _locate_ignoring_indent(text, old)
+    cleaned_lf = _strip_line_numbers(old_lf)
+    cleaned_n = _to_eol(cleaned_lf, eol)
+    if cleaned_lf != old_lf and text.count(cleaned_n) == 1:
+        return cleaned_n, _to_eol(_strip_line_numbers(new_lf), eol)
+
+    fixed = _locate_ignoring_indent(text, old_lf)
     if fixed:
-        return fixed, _shift_indent(new, _indent_delta(old, fixed))
+        shifted = _shift_indent(new_lf, _indent_delta(old_lf, fixed))
+        return fixed, _to_eol(shifted, eol)
 
-    return old, new
+    return old_n, new_n
 
 
 def _declared_files(data: dict, finding: Finding) -> list[str]:

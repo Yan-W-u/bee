@@ -461,7 +461,8 @@ def _copy_project(root: Path) -> Path:
     def _ignore(dirpath: str, names: list[str]) -> set[str]:
         return {n for n in names if n in SKIP_DIRS}
 
-    shutil.copytree(root, dest, ignore=_ignore, symlinks=False)
+    shutil.copytree(root, dest, ignore=_ignore, symlinks=False,
+                    ignore_dangling_symlinks=True)
     return dest
 
 
@@ -574,17 +575,16 @@ def verify_patch(
     else:
         tmp_scan_dir = Path(tempfile.mkdtemp(prefix="bee-scan-"))
         try:
-            for rel in involved:
-                probe = tmp_scan_dir / rel
-                probe.parent.mkdir(parents=True, exist_ok=True)
-                write_source(probe, patched[rel])
-            remaining: list[Finding] = []
-            for rel in involved:
-                probe = tmp_scan_dir / rel
-                remaining.extend(
-                    f for f in scan_file(probe, tmp_scan_dir, rules)
-                    if f.rule_id == target_rule
-                )
+            # 只重扫漏洞所在文件：跨文件补丁会连带改调用方，调用方里本来就有
+            # 同类漏洞（另一个 finding）时，把它的命中算进来会把真正的修复
+            # 判成「重扫仍命中」。
+            probe = tmp_scan_dir / finding.path
+            probe.parent.mkdir(parents=True, exist_ok=True)
+            write_source(probe, patched[finding.path])
+            remaining = [
+                f for f in scan_file(probe, tmp_scan_dir, rules)
+                if f.rule_id == target_rule
+            ]
             attempt.finding_gone = len(remaining) == 0
             if not attempt.finding_gone:
                 attempt.errors.append(
@@ -662,6 +662,11 @@ def finding_still_present(
     rules 必须与最初检测时一致，否则自定义规则永远扫不到，
     会把「仍在」误判成「已被覆盖」。
     """
+    if not finding.rescan_ok or not finding.rescan_id:
+        # 外部规则在本地没有等价规则：重扫必然 0 命中。不能把「扫不到」
+        # 当成「已被前一条补丁覆盖」——那会让未映射的 finding 在 fix 里
+        # 被静默跳过，既不解释也不打补丁。按「仍存在」处理，走正常修复。
+        return True
     tmp = Path(tempfile.mkdtemp(prefix="bee-check-"))
     try:
         probe = tmp / finding.path

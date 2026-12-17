@@ -561,7 +561,7 @@ python -m unittest discover -s tests -v
 python benchmark/run.py --strict      # detection-layer accuracy regression
 ```
 
-163 cases across twelve areas:
+178 cases across thirteen areas:
 
 - `tests/test_verify.py` — do the four signals actually block? (including "applies and
   compiles but does not fix", "syntax broken", and sandbox isolation)
@@ -587,6 +587,11 @@ python benchmark/run.py --strict      # detection-layer accuracy regression
   not misjudged, custom-rule `finding_gone` is not trivially true, `--exclude` `**` semantics,
   fabricated evidence rejected, path traversal and symlinks refused, test-subprocess env
   stripping, `scan -o` and `--fail-on-findings`, and `--json` leaving nothing else on stdout
+- `tests/test_review_fixes.py` — code-review fixes: skipped results rendered in console and
+  report, non-object JSON handled without crashing, dotfile globs, `--rule` filtering the
+  SQL flow detector, CRLF multi-line patches, unmapped external findings not marked covered,
+  cross-file rescan isolation, distinct fingerprints for SARIF findings, custom rules under
+  `strict`, SARIF path escape rejection, and `--fail-on-findings` after `--apply`
 
 No pytest required.
 
@@ -1138,7 +1143,7 @@ python -m unittest discover -s tests -v
 python benchmark/run.py --strict      # 检测层准确率回归
 ```
 
-163 个用例覆盖十二块：
+178 个用例覆盖十三块：
 
 - `tests/test_verify.py` —— 四项信号是否真的在拦截（含"能应用能编译但没修好"、
   "语法被改坏"、沙箱隔离三个关键用例）
@@ -1162,6 +1167,10 @@ python benchmark/run.py --strict      # 检测层准确率回归
   finding_gone 不恒真、`--exclude` 的 `**` 语义、编造证据被打回、路径穿越与
   符号链接被拒绝、测试子进程环境变量剥离、`scan -o` 与 `--fail-on-findings`、
   `--json` 的 stdout 不混入任何提示
+- `tests/test_review_fixes.py` —— 代码审查修复的回归：预算用尽时控制台/报告不漏条目、
+  非对象 JSON 不崩溃、点文件 glob、`--rule` 能过滤 SQL 数据流通道、CRLF 多行补丁、
+  未映射外部 finding 不误标「已覆盖」、跨文件重扫隔离、SARIF finding 指纹不撞车、
+  strict 档位保留自定义规则、SARIF 越界路径拒绝、`--apply` 后 `--fail-on-findings` 放行
 
 跑法不依赖 pytest。
 
