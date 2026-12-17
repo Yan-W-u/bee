@@ -350,7 +350,12 @@ def _find_callers(root: Path, func_name: str, exclude: Path, limit: int = 4) -> 
 
 
 def build_context(finding: Finding, root: Path) -> CodeContext:
-    target = root / finding.path
+    from .verify import safe_join
+
+    try:
+        target = safe_join(root, finding.path)
+    except ValueError:
+        return CodeContext(path=finding.path, language="", hit_line_content=finding.snippet)
     try:
         text = read_source(target)
     except OSError:

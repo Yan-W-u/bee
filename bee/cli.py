@@ -89,8 +89,10 @@ def _select_rules(
         wanted = {i.strip() for i in ids if i.strip()}
         rules = [r for r in rules if r.id in wanted or r.id.split(".")[-1] in wanted]
     floor = _PROFILE_FLOOR.get(profile, Confidence.MEDIUM)
-    # 显式 --rule 指定的规则不受档位限制：用户点名要的就得报
-    if not ids:
+    # 显式 --rule 指定的规则不受档位限制：用户点名要的就得报。
+    # 自定义 --rules-file 同样整套生效：自定义 Rule 默认只有 MEDIUM 把握度，
+    # 按内置规则的档位过滤会在 --profile strict 下把用户写的规则全部静默丢掉。
+    if not ids and not custom:
         rules = [r for r in rules if _CONF_ORDER[getattr(r, "confidence", Confidence.MEDIUM)] >= _CONF_ORDER[floor]]
     return rules
 
@@ -582,10 +584,15 @@ def _emit(args: argparse.Namespace, results: list[RepairResult], target: Path, f
         baseline.save(baseline.build([r.finding for r in results]), args.write_baseline)
         _progress(f"基线已写入 {args.write_baseline}")
 
-    if getattr(args, "fail_on_findings", False) and any(
-        not r.covered_elsewhere for r in results
-    ):
-        _progress(f"仍有 {sum(1 for r in results if not r.covered_elsewhere)} 条未消除的发现，"
+    # 已验证修复且成功落盘的条目才算「已消除」；未 --apply 时磁盘上漏洞仍在，
+    # 不能因为生成过补丁就放行 CI 门禁。
+    applied_ok = bool(getattr(args, "_applied_ok", False))
+    remaining = [
+        r for r in results
+        if not r.covered_elsewhere and not (applied_ok and r.status == "verified")
+    ]
+    if getattr(args, "fail_on_findings", False) and remaining:
+        _progress(f"仍有 {len(remaining)} 条未消除的发现，"
                   f"按 --fail-on-findings 返回非零")
         return 1
 
@@ -638,6 +645,8 @@ def cmd_audit_or_fix(args: argparse.Namespace, do_fix: bool) -> int:
                 _progress(f"已写入 {written} 个文件。")
                 for err in errors:
                     _progress(f"  ✗ {err}")
+                if written > 0 and not errors:
+                    setattr(args, "_applied_ok", True)
 
     return _emit(args, results, target, files)
 

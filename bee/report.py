@@ -170,6 +170,7 @@ def render_report(
     verified = [r for r in results if r.status == "verified"]
     covered = [r for r in results if r.status == "covered"]
     unverified = [r for r in results if r.status == "unverified"]
+    skipped = [r for r in results if r.status == "skipped"]
     explained_only = [r for r in results if r.status == "explained"]
 
     if verified:
@@ -181,6 +182,9 @@ def render_report(
     if unverified and include_drafts:
         body += ["## 未通过验证（需人工介入）", ""]
         body += [render_finding(i, r) for i, r in enumerate(unverified, 1)]
+    if skipped:
+        body += ["## 未处理（预算用尽）", ""]
+        body += [render_finding(i, r) for i, r in enumerate(skipped, 1)]
     if explained_only and include_drafts:
         body += ["## 仅解释（未生成补丁）", ""]
         body += [render_finding(i, r) for i, r in enumerate(explained_only, 1)]
@@ -210,17 +214,20 @@ def render_console(results: list[RepairResult]) -> str:
         return "未发现问题。"
 
     lines: list[str] = []
+    icons = {"verified": "✅", "unverified": "⚠️", "covered": "⊘", "explained": "·", "skipped": "⏸"}
     for r in results:
         f = r.finding
-        icon = {"verified": "✅", "unverified": "⚠️", "covered": "⊘", "explained": "·"}[r.status]
+        icon = icons[r.status]
         sev = {"ERROR": "HIGH", "WARNING": "MED", "INFO": "LOW"}[f.severity.value]
         lines.append(f"{icon} [{sev}] {f.location}  {f.message}")
     verified = sum(1 for r in results if r.status == "verified")
     unverified = sum(1 for r in results if r.status == "unverified")
     covered = sum(1 for r in results if r.status == "covered")
+    skipped = sum(1 for r in results if r.status == "skipped")
+    explained = len(results) - verified - unverified - covered - skipped
     lines.append("")
     lines.append(
         f"合计 {len(results)} 条：已验证修复 {verified}，已被覆盖 {covered}，"
-        f"未通过验证 {unverified}，仅解释 {len(results) - verified - unverified - covered}"
+        f"未通过验证 {unverified}，仅解释 {explained}，未处理 {skipped}"
     )
     return "\n".join(lines)

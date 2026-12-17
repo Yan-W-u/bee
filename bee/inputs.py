@@ -116,7 +116,21 @@ def findings_from_sarif(sarif_path: Path, root: Path) -> list[Finding]:
                 if candidate.is_absolute():
                     rel = str(candidate.resolve().relative_to(root_resolved)).replace("\\", "/")
             except (ValueError, OSError):
-                rel = uri.lstrip("/")
+                # 不在目标目录内的绝对路径（或无法解析）：跳过。
+                # 以前会 lstrip("/") 拼成一个假相对路径，Windows 上甚至保留
+                # 盘符绝对路径，后续会读到目标仓库之外的文件。
+                continue
+
+            # SARIF 是不可信输入：拒绝根路径 / ../ 越界与残留盘符，统一成 posix 相对路径。
+            # Windows 上 "/etc/passwd" 的 Path.is_absolute() 是 False，会绕过上面的
+            #「绝对路径必须落在 root 内」检查，所以开头斜杠也要显式拒绝。
+            rel = rel.replace("\\", "/")
+            if rel.startswith("/") or re.match(r"^[A-Za-z]:", rel) or rel.startswith("//"):
+                continue
+            parts = [p for p in rel.split("/") if p not in ("", ".")]
+            if not parts or any(p == ".." for p in parts):
+                continue
+            rel = "/".join(parts)
 
             rid = str(res.get("ruleId") or (res.get("rule") or {}).get("id") or "external")
             message = (res.get("message") or {}).get("text") or rid
