@@ -145,6 +145,7 @@ earlier patch" instead of "repair failed" — those two should not share a count
 | Detect | 30 built-in rules (6 languages + config files), optionally merged with semgrep | `--detector auto\|rules\|semgrep\|both` |
 | Detect | Lightweight data flow: `sql-injection` follows "build a variable, then execute" | on by default |
 | Detect | Custom rule files | `--rules-file my_rules.py` |
+| Detect | Optional multi-agent layer (coordinator / generator / skeptic + sandboxed evidence gate); candidates only become findings after deterministic checks, never marked verified | `--agents --agent-files 8` ([docs/agents.md](docs/agents.md)) |
 | Explain | Four sections (root cause / attack path / impact / fix rationale), evidence tied to real lines | on by default in `audit` / `fix` |
 | Patch | Multiple edits per submission, cross-file, indentation-tolerant | `edits[]` in the patch protocol |
 | Patch | Accumulated fixes within a file; a conflict rolls back the whole patch | on by default in `fix` |
@@ -281,6 +282,8 @@ else on stdout, while progress lines and "written to ..." notices go to stderr. 
 --exclude 'tests/**'                  skip matching files (** crosses directories)
 --limit 10                            process only the first N
 --profile {strict,default,full}       rule tier: strict = high confidence only, full = all heuristics
+--agents                              optional multi-agent detection layer on top of rules (needs API key)
+--agent-files 8                       max files/targets the multi-agent layer deep-dives (default 8)
 --input PATH.sarif                    read findings from external SARIF, skip local detection
 --rescan-rules my_rules.py            with --input: local rules used to verify the fix really landed
 --max-findings 20                     how many findings to process (0 = unlimited)
@@ -561,7 +564,7 @@ python -m unittest discover -s tests -v
 python benchmark/run.py --strict      # detection-layer accuracy regression
 ```
 
-178 cases across thirteen areas:
+204 cases across fourteen areas:
 
 - `tests/test_verify.py` — do the four signals actually block? (including "applies and
   compiles but does not fix", "syntax broken", and sandbox isolation)
@@ -592,6 +595,10 @@ python benchmark/run.py --strict      # detection-layer accuracy regression
   SQL flow detector, CRLF multi-line patches, unmapped external findings not marked covered,
   cross-file rescan isolation, distinct fingerprints for SARIF findings, custom rules under
   `strict`, SARIF path escape rejection, and `--fail-on-findings` after `--apply`
+- `tests/test_agents.py` — optional multi-agent detection layer: sandbox path confinement,
+  allowlisted command isolation / secret stripping / timeout, evidence-gate rejection of
+  hallucinated lines and symbols, skeptic reject/revise rounds, planner fallbacks, call
+  budget cutoff, base-rule dedup, and CLI `--agents` merge
 
 No pytest required.
 
@@ -606,6 +613,7 @@ No pytest required.
 | [docs/semgrep-integration.md](docs/semgrep-integration.md) | Feeding Semgrep / CodeQL results in and letting bee handle only the repair layer |
 | [docs/ci.md](docs/ci.md) | GitHub Actions / GitLab / Jenkins / pre-commit recipes |
 | [docs/docker.md](docs/docker.md) | Running `fix` in a container (isolating target-repo code execution) |
+| [docs/agents.md](docs/agents.md) | Optional `--agents` multi-agent detection layer: roles, sandbox, evidence gate, limits |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Dev setup, how to write a rule, PR requirements |
 | [SECURITY.md](SECURITY.md) | Vulnerability reporting process and security boundary |
 
@@ -758,7 +766,8 @@ succeeded = applied and finding_gone and compiles and (tests_pass is not False)
 | --- | --- | --- |
 | 检测 | 内置 30 条规则（6 种语言 + 配置文件），可选合并 semgrep | `--detector auto\|rules\|semgrep\|both` |
 | 检测 | 轻量数据流：`sql-injection` 能追「先拼变量、再 execute」 | 默认开启 |
-| 检测 | 自定义规则文件 | `--rules-file my_rules.py` |
+| Detect | 自定义规则文件 | `--rules-file my_rules.py` |
+| 检测（可选） | 多智能体协作检测层（协调者 / 生成者 / 怀疑者 + 沙箱证据门）；候选必须过确定性校验才成为 finding，且不标「已验证」 | `--agents --agent-files 8`（[docs/agents.md](docs/agents.md)） |
 | 解释 | 四段式（根因 / 攻击路径 / 影响 / 修复原理），证据必须落到真实行号 | `audit` / `fix` 默认开启 |
 | 补丁 | 一次提交多条编辑、可跨文件，缩进自动容错 | 补丁协议里的 `edits[]` |
 | 补丁 | 同文件多漏洞累积应用，冲突时整条回滚不留半成品 | `fix` 默认开启 |
@@ -888,6 +897,8 @@ GitLab SAST 报告消费。
 --exclude 'tests/**'                  排除匹配的文件（支持 ** 跨目录）
 --limit 10                            只处理前 N 条
 --profile {strict,default,full}       规则档位：strict 只报高把握，full 含全部启发式
+--agents                              在规则之上启用可选多智能体检测层（需 API Key）
+--agent-files 8                       多智能体检测最多深入分析的文件/目标数（默认 8）
 --input PATH.sarif                    从外部 SARIF 读 finding，跳过内置检测
 --rescan-rules my_rules.py            配合 --input：用这些本地规则重扫，验证漏洞真的消失
 --max-findings 20                     最多处理多少条（0=不限）
@@ -1143,7 +1154,7 @@ python -m unittest discover -s tests -v
 python benchmark/run.py --strict      # 检测层准确率回归
 ```
 
-178 个用例覆盖十三块：
+204 个用例覆盖十四块：
 
 - `tests/test_verify.py` —— 四项信号是否真的在拦截（含"能应用能编译但没修好"、
   "语法被改坏"、沙箱隔离三个关键用例）
@@ -1171,6 +1182,9 @@ python benchmark/run.py --strict      # 检测层准确率回归
   非对象 JSON 不崩溃、点文件 glob、`--rule` 能过滤 SQL 数据流通道、CRLF 多行补丁、
   未映射外部 finding 不误标「已覆盖」、跨文件重扫隔离、SARIF finding 指纹不撞车、
   strict 档位保留自定义规则、SARIF 越界路径拒绝、`--apply` 后 `--fail-on-findings` 放行
+- `tests/test_agents.py` —— 可选多智能体检测层：沙箱路径约束、白名单命令隔离/密钥剥离/
+  超时、证据门拦截编造行号与符号、怀疑者 reject/revise 流程、协调者兜底、调用预算截断、
+  与内置规则去重、CLI `--agents` 合并
 
 跑法不依赖 pytest。
 
@@ -1185,6 +1199,7 @@ python benchmark/run.py --strict      # 检测层准确率回归
 | [docs/semgrep-integration.md](docs/semgrep-integration.md) | 把 Semgrep / CodeQL 的结果接进来，bee 只做修复层 |
 | [docs/ci.md](docs/ci.md) | GitHub Actions / GitLab / Jenkins / pre-commit 接入 |
 | [docs/docker.md](docs/docker.md) | 在容器里跑 `fix`（隔离目标仓库的代码执行） |
+| [docs/agents.md](docs/agents.md) | 可选 `--agents` 多智能体检测层：角色分工、沙箱、证据门与边界 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 开发环境、写规则的步骤、PR 要求 |
 | [SECURITY.md](SECURITY.md) | 漏洞报告流程、安全边界 |
 

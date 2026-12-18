@@ -119,6 +119,10 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--limit", type=int, default=0, help="最多处理 N 条发现")
         sp.add_argument("--detector", choices=["auto", "rules", "semgrep", "both"], default="auto",
                         help="检测后端：rules=内置规则，semgrep=外部引擎，both=合并，auto=有 semgrep 就合并")
+        sp.add_argument("--agents", action="store_true",
+                        help="在规则检测之上叠加可选的多智能体协作检测层（需 API Key；候选必须过证据门）")
+        sp.add_argument("--agent-files", type=int, default=8,
+                        help="多智能体检测最多深入分析的文件数（默认 8）")
         sp.add_argument("--semgrep-config", default="auto",
                         help="semgrep 规则集，默认 auto（registry），也可传本地规则目录")
         sp.add_argument("--input", type=Path,
@@ -143,7 +147,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--llm-model", default=None)
         sp.add_argument("--no-llm", action="store_true", help="不调用模型，只做规则检测")
 
-    sp_scan = sub.add_parser("scan", help="只检测，不调用模型")
+    sp_scan = sub.add_parser("scan", help="只检测，不生成补丁（--agents 时可调用模型做多智能体检测）")
     common(sp_scan)
 
     sp_audit = sub.add_parser("audit", help="检测 + 四段式可解释性分析")
@@ -221,6 +225,27 @@ def _semgrep_scan(root: Path, config: str) -> tuple[list[Finding], str]:
         return [], f"semgrep 后端异常，已忽略并退回内置规则：{type(exc).__name__}: {exc}"
 
 
+def _llm_config(args: argparse.Namespace) -> LLMConfig:
+    """按 CLI 参数覆盖环境变量，组装一份模型配置。"""
+    cfg = LLMConfig.from_env()
+    base = getattr(args, "llm_base_url", None)
+    if base:
+        cfg.base_url = base.rstrip("/")
+    key = getattr(args, "llm_key", None)
+    if key:
+        cfg.api_key = key
+    model = getattr(args, "llm_model", None)
+    if model:
+        cfg.model = model
+    return cfg
+
+
+def _make_client(args: argparse.Namespace):
+    if getattr(args, "no_llm", False):
+        return None
+    return LLMClient(_llm_config(args))
+
+
 def _detect_all(
     root: Path,
     rules: list,
@@ -228,11 +253,75 @@ def _detect_all(
     *,
     only_paths: set[str] | None = None,
 ) -> tuple[list[Finding], list[str]]:
-    """按选定的后端收集发现，返回 (findings, 说明)。
+    """基础检测 + 可选的多智能体协作检测层。"""
+    findings, notes = _detect_base(root, rules, args, only_paths=only_paths)
+    if not getattr(args, "agents", False):
+        return findings, notes
+    return _apply_agents(root, rules, args, findings, notes, only_paths=only_paths)
 
-    include/exclude/单文件目标对所有后端生效：内置规则在遍历时剪枝，
-    semgrep 结果在事后按同样语义过滤。
-    """
+
+def _apply_agents(
+    root: Path,
+    rules: list,
+    args: argparse.Namespace,
+    findings: list[Finding],
+    notes: list[str],
+    *,
+    only_paths: set[str] | None = None,
+) -> tuple[list[Finding], list[str]]:
+    """在规则结果之上叠加多智能体检测。任何失败都降级为规则结果，不拖垮主流程。"""
+    if getattr(args, "input", None):
+        notes.append("提示：--agents 只配合代码扫描使用，--input 模式下已忽略")
+        return findings, notes
+    if getattr(args, "no_llm", False):
+        notes.append("多智能体检测层已跳过（--no-llm）")
+        return findings, notes
+    client = _make_client(args)
+    if client is None or not client.config.usable:
+        notes.append(
+            "多智能体检测层未启用：未配置 API Key（--llm-key 或 BEE_LLM_API_KEY）"
+        )
+        return findings, notes
+
+    from .agents import detect_with_agents
+
+    try:
+        extra, stats = detect_with_agents(
+            root,
+            client,
+            rules,
+            include=getattr(args, "include", None),
+            exclude=getattr(args, "exclude", []) or None,
+            only_paths=sorted(only_paths) if only_paths else None,
+            base_findings=findings,
+            max_files=getattr(args, "agent_files", 8) or 8,
+            max_calls=getattr(args, "max_llm_calls", 120) or 0,
+            max_seconds=getattr(args, "max_seconds", 1800) or 0,
+            max_candidates=getattr(args, "max_findings", 20) or 20,
+            progress=_progress,
+        )
+    except Exception as exc:  # noqa: BLE001 - 可选层异常不能让扫描失败
+        notes.append(f"多智能体检测层异常，已忽略并退回规则结果：{type(exc).__name__}: {exc}")
+        return findings, notes
+
+    notes.extend(stats.get("notes") or [])
+    if not extra:
+        return findings, notes
+    merged = merge_findings(findings, extra)
+    notes.append(
+        f"多智能体检测层新增 {len(extra)} 条（与规则合并去重后共 {len(merged)} 条，"
+        "均为证据门通过的候选，未做规则重扫验证）"
+    )
+    return merged, notes
+
+
+def _detect_base(
+    root: Path,
+    rules: list,
+    args: argparse.Namespace,
+    *,
+    only_paths: set[str] | None = None,
+) -> tuple[list[Finding], list[str]]:
     include = getattr(args, "include", None)
     exclude = getattr(args, "exclude", []) or []
     input_path = getattr(args, "input", None)
@@ -443,13 +532,7 @@ def _make_results(
 
     client = None
     if not args.no_llm:
-        cfg = LLMConfig.from_env()
-        if args.llm_base_url:
-            cfg.base_url = args.llm_base_url.rstrip("/")
-        if args.llm_key:
-            cfg.api_key = args.llm_key
-        if args.llm_model:
-            cfg.model = args.llm_model
+        cfg = _llm_config(args)
         client = LLMClient(cfg)
         if not cfg.usable:
             _progress("提示：未配置 API Key，解释会降级为规则先验，补丁不会生成。")
